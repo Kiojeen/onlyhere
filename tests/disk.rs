@@ -368,7 +368,8 @@ fn settings_kept_for_one_worktree_run_nothing_either() {
 fn without_git_no_repository_is_called_pushed() {
     let w = World::new();
     w.pushed("p");
-    let out = w.tool().arg(w.at("home")).arg("--json").env("PATH", w.at("backup")).env("ProgramFiles", w.at("none")).env("LOCALAPPDATA", w.at("none")).output().unwrap();
+    // Windows sets ProgramFiles again for every new program, as long as it knows ProgramW6432.
+    let out = w.tool().arg(w.at("home")).arg("--json").env("PATH", w.at("backup")).env_remove("ProgramW6432").env("ProgramFiles", w.at("none")).env("LOCALAPPDATA", w.at("none")).output().unwrap();
     let r: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     if cfg!(target_os = "macos") { return } // Homebrew's folders are searched as well.
     assert_eq!(r["safe_repos"], 0);
