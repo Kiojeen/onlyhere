@@ -1,0 +1,151 @@
+import { ListView } from "std-widgets.slint";
+import { Ink, Look, Quiet } from "parts.slint";
+
+export enum Kind { heading, folder, file }
+/// One row. Headings and folders can be opened to show what belongs to them.
+export struct Line {
+    kind: Kind,
+    // It belongs to the row above it that can be opened.
+    inside: bool,
+    name: string,
+    note: string,
+    // On the right: a size, a number or what kind of secret it is.
+    end: string,
+    can-open: bool,
+    open: bool,
+}
+
+component Row {
+    in property <Line> line;
+    in property <bool> current;
+    in property <bool> list-has-focus;
+    // Rows of one list keep the same columns, also when some of them cannot be opened.
+    in property <bool> room-for-arrow;
+    property <bool> heading: root.line.kind == Kind.heading;
+    callback pressed;
+    callback opened;
+    height: Look.row;
+    accessible-role: list-item;
+    accessible-label: root.line.name + ", " + root.line.note + ", " + root.line.end;
+    accessible-item-selected: root.current;
+    accessible-expandable: root.line.can-open;
+    accessible-expanded: root.line.open;
+    accessible-action-default => { root.opened(); }
+
+    Rectangle {
+        background: root.current || touch.has-hover ? Look.shade : transparent;
+        Rectangle { y: parent.height - 1px; height: 1px; background: Look.line; }
+        if root.current: Rectangle {
+            x: 0;
+            width: root.list-has-focus ? 4px : 2px;
+            background: Look.amber;
+        }
+    }
+    touch := TouchArea {
+        clicked => {
+            root.pressed();
+            if root.line.can-open { root.opened(); }
+        }
+        double-clicked => { if !root.line.can-open { root.opened(); } }
+    }
+    HorizontalLayout {
+        padding-left: root.line.inside ? 38px : 14px;
+        padding-right: 14px;
+        spacing: 16px;
+        if root.room-for-arrow: Rectangle {
+            width: 10px;
+            if root.line.can-open: Path {
+                width: root.line.open ? 10px : 6px;
+                height: root.line.open ? 6px : 10px;
+                viewbox-width: root.line.open ? 10 : 6;
+                viewbox-height: root.line.open ? 6 : 10;
+                commands: root.line.open ? "M1 1 L5 5 L9 1" : "M1 1 L5 5 L1 9";
+                stroke: Look.amber;
+                stroke-width: 1.5px;
+            }
+        }
+        Ink {
+            text: root.line.name;
+            color: root.heading ? Look.quiet : Look.ink;
+            font-weight: root.line.kind == Kind.folder ? 600 : 400;
+            overflow: elide;
+            vertical-alignment: center;
+            horizontal-alignment: left;
+            preferred-width: 0px;
+            horizontal-stretch: root.heading ? 5 : 2;
+        }
+        if !root.heading: Quiet {
+            text: root.line.note;
+            wrap: no-wrap;
+            overflow: elide;
+            vertical-alignment: center;
+            horizontal-alignment: left;
+            preferred-width: 0px;
+            horizontal-stretch: 3;
+        }
+        if root.line.end != "": Ink {
+            text: root.line.end;
+            width: root.heading ? self.preferred-width : 176px;
+            color: root.heading || root.line.inside ? Look.quiet : Look.ink;
+            overflow: elide;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component Lines {
+    in property <[Line]> lines;
+    in property <bool> room-for-arrow;
+    in-out property <int> current: -1;
+    /// Enter, or a click on something that can be opened.
+    callback opened(int);
+    /// Left and right arrow.
+    callback fold(int, bool);
+    callback moved;
+    forward-focus: keys;
+    accessible-role: AccessibleRole.list;
+
+    // Another list was put in, which remembers where the person was.
+    changed lines => { if root.current >= 0 { list.ensure-row-visible(root.current, ScrollBehavior.instant); } }
+    function go(to: int) {
+        if root.lines.length > 0 {
+            root.current = clamp(to, 0, root.lines.length - 1);
+            list.ensure-row-visible(root.current, ScrollBehavior.instant);
+            root.moved();
+        }
+    }
+    keys := FocusScope {
+        property <int> page: max(1, floor(list.visible-height / Look.row) - 1);
+        focus-gained => { if root.current < 0 { root.go(0); } }
+        key-pressed(event) => {
+            if event.text == Key.DownArrow { root.go(root.current + 1); return accept; }
+            if event.text == Key.UpArrow { root.go(root.current - 1); return accept; }
+            if event.text == Key.PageDown { root.go(root.current + self.page); return accept; }
+            if event.text == Key.PageUp { root.go(root.current - self.page); return accept; }
+            if event.text == Key.Home { root.go(0); return accept; }
+            if event.text == Key.End { root.go(root.lines.length - 1); return accept; }
+            if root.current >= 0 {
+                if event.text == Key.RightArrow { root.fold(root.current, true); return accept; }
+                if event.text == Key.LeftArrow { root.fold(root.current, false); return accept; }
+                if event.text == Key.Return || event.text == Key.Space { root.opened(root.current); return accept; }
+            }
+            reject
+        }
+        list := ListView {
+            for line[i] in root.lines: Row {
+                line: line;
+                width: list.visible-width;
+                room-for-arrow: root.room-for-arrow;
+                current: i == root.current;
+                list-has-focus: keys.has-focus;
+                pressed => {
+                    root.current = i;
+                    keys.focus();
+                    root.moved();
+                }
+                opened => { root.opened(i); }
+            }
+        }
+    }
+}

@@ -1,129 +1,119 @@
-//! Is the same file in a backup, and is that backup really on another disk?
-use anyhow::{Context, Result, bail};
+//! Is the same file in a backup?
+use crate::{disk::{self, Content}, watch::Watch};
 use std::{
-    collections::BTreeSet,
-    fs::{self, File},
-    io::{BufReader, Read},
-    os::unix::ffi::OsStringExt,
-    path::{Path, PathBuf},
+    fs,
+    io::{self, BufReader, Read},
+    path::{Component, Path, PathBuf, Prefix},
+    sync::Arc,
+    time::SystemTime,
 };
 
 pub struct Backups {
     pub roots: Vec<PathBuf>,
     pub verify: bool,
-    /// A folder is copied under different names: `Documents`, `me/Documents`, `home/me/Documents`.
-    bases: Vec<PathBuf>,
+    pub watch: Arc<Watch>,
+    /// A folder is copied under different names: `Documents`, `me/Documents`, `home/me/Documents`, and on Windows `C/Users/me/Documents`.
+    /// Each is a folder on this computer, and what stands in its place in the backup.
+    bases: Vec<(PathBuf, String)>,
 }
 
 impl Backups {
-    pub fn new(roots: Vec<PathBuf>, scanned: &Path, home: &Path, verify: bool) -> Self {
-        let mut bases: Vec<PathBuf> = vec![scanned.into()];
-        bases.extend(scanned.parent().map(Into::into));
+    pub fn new(roots: Vec<PathBuf>, scanned: &Path, home: &Path, verify: bool, watch: Arc<Watch>) -> Self {
+        let mut bases: Vec<&Path> = vec![scanned];
+        bases.extend(scanned.parent());
         if scanned.starts_with(home) {
-            bases.push(home.into());
-            bases.extend(home.parent().map(Into::into));
+            bases.push(home);
+            bases.extend(home.parent());
         }
-        bases.push("/".into());
+        let top = scanned.ancestors().last().unwrap_or(Path::new("/"));
+        bases.push(top);
         bases.dedup();
-        Self { roots, verify, bases }
+        let mut bases: Vec<(PathBuf, String)> = bases.into_iter().map(|b| (b.into(), String::new())).collect();
+        if let Some(Component::Prefix(p)) = scanned.components().next() && let Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) = p.kind() {
+            bases.push((top.into(), (letter as char).into()));
+        }
+        Self { roots, verify, watch, bases }
     }
     /// Every place in the backups where `path` might be.
     pub fn places<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = PathBuf> + 'a {
         self.roots.iter().flat_map(move |root| {
-            self.bases.iter().filter_map(move |base| {
-                let place = root.join(path.strip_prefix(base).ok()?);
-                // A link that leads out of the backup, perhaps to the original, is not a copy.
-                let real = place.canonicalize().ok()?;
-                real.starts_with(root).then_some(real)
-            })
+            self.bases.iter().filter_map(move |(base, instead)| inside(root, &root.join(instead).join(path.strip_prefix(base).ok()?)))
         })
     }
     pub fn has(&self, file: &Path) -> bool {
-        self.places(file).any(|copy| same(file, &copy, self.verify).unwrap_or(false))
+        file.parent().is_some_and(|dir| self.has_in(&self.places(dir).collect::<Vec<_>>(), file))
     }
-}
+    /// The same when the places of its folder are known already, which saves many questions for a folder full of files.
+    pub fn has_in(&self, places: &[PathBuf], file: &Path) -> bool {
+        let Some(name) = file.file_name() else { return false };
+        places.iter().any(|p| self.same(file, &p.join(name)).unwrap_or(false))
+    }
 
-fn same(a: &Path, b: &Path, verify: bool) -> std::io::Result<bool> {
-    let (x, y) = (fs::symlink_metadata(a)?, fs::metadata(b)?);
-    if !x.is_file() || !y.is_file() || x.len() != y.len() {
-        return Ok(false);
-    }
-    if verify {
-        return same_bytes(a, b);
-    }
-    // USB drives keep time in steps of two seconds.
-    let (s, t) = (x.modified()?, y.modified()?);
-    Ok(s.duration_since(t).or_else(|_| t.duration_since(s)).is_ok_and(|d| d.as_secs() <= 2))
-}
-fn same_bytes(a: &Path, b: &Path) -> std::io::Result<bool> {
-    let (mut a, mut b) = (BufReader::new(File::open(a)?), BufReader::new(File::open(b)?));
-    let (mut x, mut y) = (vec![0; 1 << 16], vec![0; 1 << 16]);
-    loop {
-        let n = a.read(&mut x)?;
-        if n == 0 {
-            return Ok(b.read(&mut y)? == 0);
+    fn same(&self, a: &Path, b: &Path) -> io::Result<bool> {
+        let (x, mut y, mut b) = (fs::symlink_metadata(a)?, fs::symlink_metadata(b)?, b.to_owned());
+        if y.is_symlink() {
+            let Some(real) = self.roots.iter().filter(|r| b.starts_with(r)).find_map(|r| inside(r, &b)) else { return Ok(false) };
+            (y, b) = (fs::metadata(&real)?, real);
         }
-        if b.read_exact(&mut y[..n]).is_err() || x[..n] != y[..n] {
+        // A copy that is itself only in the cloud is not on the backup disk.
+        if !x.is_file() || !y.is_file() || x.len() != y.len() || disk::content(&y) != Content::Here {
             return Ok(false);
         }
-    }
-}
-
-pub struct Mount {
-    pub at: PathBuf,
-    source: String,
-}
-pub fn mounts() -> Result<Vec<Mount>> {
-    let table = fs::read_to_string("/proc/self/mountinfo").context("cannot read the list of mounted disks")?;
-    Ok(table
-        .lines()
-        .filter_map(|l| {
-            let (left, right) = l.split_once(" - ")?;
-            Some(Mount { at: unescape(left.split(' ').nth(4)?), source: right.split(' ').nth(1)?.into() })
+        Ok(match (self.verify, times(x.modified()?, y.modified()?)) {
+            (false, Times::Same) => true,
+            (false, Times::Other) => false,
+            _ => self.same_bytes(a, &b)?,
         })
-        .collect())
-}
-fn unescape(s: &str) -> PathBuf {
-    let b = s.as_bytes();
-    let mut out = vec![];
-    let mut i = 0;
-    while i < b.len() {
-        match b.get(i + 1..i + 4).and_then(|o| u8::from_str_radix(std::str::from_utf8(o).ok()?, 8).ok()) {
-            Some(c) if b[i] == b'\\' => { out.push(c); i += 4; }
-            _ => { out.push(b[i]); i += 1; }
+    }
+    fn same_bytes(&self, a: &Path, b: &Path) -> io::Result<bool> {
+        let (mut a, mut b) = (BufReader::new(disk::open(a)?), BufReader::new(disk::open(b)?));
+        let (mut x, mut y) = (vec![0; 1 << 16], vec![0; 1 << 16]);
+        loop {
+            let n = a.read(&mut x)?;
+            if n == 0 {
+                return Ok(b.read(&mut y)? == 0);
+            }
+            if self.watch.stopped() || b.read_exact(&mut y[..n]).is_err() || x[..n] != y[..n] {
+                return Ok(false);
+            }
         }
     }
-    std::ffi::OsString::from_vec(out).into()
 }
 
-/// The physical disks under a path, seen through partitions and encryption. Falls back to the name of the mount.
-pub fn disks(path: &Path, mounts: &[Mount]) -> BTreeSet<String> {
-    // The last of equal mount points is the one in use.
-    let Some(mount) = mounts.iter().filter(|m| path.starts_with(&m.at)).max_by_key(|m| m.at.components().count()) else { return BTreeSet::new() };
-    let mut found = BTreeSet::new();
-    match fs::canonicalize(&mount.source).ok().filter(|p| p.starts_with("/dev")).and_then(|p| Some(p.file_name()?.to_str()?.to_owned())) {
-        Some(device) => below(&device, &mut found),
-        None => { found.insert(mount.source.clone()); }
-    }
-    found
+/// A link that leads out of the backup, perhaps to the original, is not a copy.
+fn inside(root: &Path, place: &Path) -> Option<PathBuf> {
+    disk::real(place).ok().filter(|real| real.starts_with(root))
 }
-fn below(device: &str, found: &mut BTreeSet<String>) {
-    let sys = Path::new("/sys/class/block").join(device);
-    let under: Vec<_> = fs::read_dir(sys.join("slaves")).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
-    if !under.is_empty() {
-        under.iter().for_each(|d| below(d, found));
-    } else if sys.join("partition").exists() {
-        let parent = sys.canonicalize().ok().and_then(|p| Some(p.parent()?.file_name()?.to_str()?.to_owned()));
-        found.insert(parent.unwrap_or_else(|| device.into()));
-    } else {
-        found.insert(device.into());
+
+#[derive(PartialEq, Debug)]
+enum Times {
+    Same,
+    /// The same but for whole hours. Not enough to trust, so the content decides.
+    Shifted,
+    Other,
+}
+/// USB drives (FAT and exFAT) keep time in steps of two seconds. FAT also keeps the time on the clock and not which time zone it was,
+/// so with summer time or on a journey all its files seem to move by whole hours.
+fn times(a: SystemTime, b: SystemTime) -> Times {
+    const MOST: u64 = 26 * 3600; // from UTC-12 to UTC+14
+    let apart = a.duration_since(b).unwrap_or_else(|e| e.duration()).as_secs();
+    match apart {
+        0..=2 => Times::Same,
+        _ if apart <= MOST + 2 && (apart + 2) % 3600 <= 4 => Times::Shifted,
+        _ => Times::Other,
     }
 }
 
-/// Refuses a backup that would die together with the original.
-pub fn on_another_disk(backup: &Path, scanned: &Path, mounts: &[Mount]) -> Result<()> {
-    if let Some(shared) = disks(backup, mounts).intersection(&disks(scanned, mounts)).next() {
-        bail!("{} is on the same disk ({shared}) as {}. It would be lost too, so it is not a backup.\nIs the backup disk mounted? To count it anyway, add --allow-same-disk.", backup.display(), scanned.display());
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    #[test]
+    fn only_a_shift_of_whole_hours_is_worth_a_look_at_the_content() {
+        let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        for (seconds, want) in [(0, Times::Same), (2, Times::Same), (3, Times::Other), (1800, Times::Other), (3597, Times::Other), (3598, Times::Shifted), (3600, Times::Shifted), (3602, Times::Shifted), (3603, Times::Other), (7200, Times::Shifted), (26 * 3600, Times::Shifted), (27 * 3600, Times::Other)] {
+            assert_eq!(times(t, t + Duration::from_secs(seconds)), want, "{seconds}");
+            assert_eq!(times(t + Duration::from_secs(seconds), t), want, "-{seconds}");
+        }
     }
-    Ok(())
 }

@@ -1,0 +1,456 @@
+import { Bar, Check, Field, Ink, Look, MainButton, Press, Quiet, TextButton } from "parts.slint";
+import { Kind, Line, Lines } from "list.slint";
+export { Kind, Line, Look }
+
+export enum Phase { ready, working, done, stopped, failed, refused }
+/// The three answers, and what was skipped.
+export enum Page { secrets, work, files, skipped }
+/// The part of the sentence whose folders are listed below it.
+export enum Part { none, backups, synced }
+
+/// A part of the sentence that can be changed, with the comma or full stop that follows it.
+component Changeable inherits Press {
+    in property <string> text;
+    in property <string> tail;
+    in property <string> what;
+    in property <length> size;
+    in property <length> most;
+    accessible-role: button;
+    accessible-label: root.what + ": " + root.text;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        alignment: start;
+        VerticalLayout {
+            label := Text {
+                text: root.text;
+                width: min(self.preferred-width, root.most);
+                color: root.enabled ? Look.amber : Look.quiet;
+                font-size: root.size;
+                overflow: elide;
+            }
+            Rectangle { height: root.over ? 2px : 1px; background: root.enabled ? Look.amber : Look.line; }
+        }
+        Ink { text: root.tail; font-size: root.size; }
+    }
+}
+
+component Column inherits Press {
+    in property <string> number;
+    in property <string> title;
+    in property <string> text;
+    in property <bool> chosen;
+    in property <length> size;
+    gap: 0px;
+    accessible-role: tab;
+    accessible-label: root.title + ": " + root.number + " " + root.text;
+    accessible-item-selected: root.chosen;
+    accessible-action-default => { root.clicked(); }
+    VerticalLayout {
+        Ink {
+            text: root.title;
+            font-size: 1.1rem;
+            font-weight: 600;
+            color: root.chosen || root.over ? Look.ink : Look.quiet;
+        }
+        Ink {
+            text: root.number;
+            font-size: root.size;
+            font-weight: 300;
+            color: root.chosen || root.over ? Look.ink : Look.quiet;
+        }
+        Quiet {
+            text: root.text;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+        Rectangle {
+            min-height: 4px;
+            Rectangle {
+                y: parent.height - self.height;
+                height: root.chosen ? 4px : 1px;
+                background: root.chosen ? Look.amber : Look.line;
+            }
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "onlyhere";
+    icon: @image-url("../assets/icon.png");
+    preferred-width: 1040px;
+    preferred-height: 760px;
+    min-width: 820px;
+    min-height: 560px;
+    default-font-size: 15px;
+    background: Look.back;
+
+    in property <string> folder;
+    in property <string> backup-text: "no backup";
+    in property <string> synced-text: "no synced folders";
+    in property <[string]> backups;
+    in property <[string]> synced;
+    // A folder that looks synced and is not left out.
+    in property <string> maybe-synced;
+    in-out property <bool> compare-content;
+    in-out property <Part> part: Part.none;
+
+    in property <Phase> phase: Phase.ready;
+    in property <string> stage;
+    in property <string> number;
+    // Below 0: not known yet.
+    in property <float> progress: -1;
+    in property <string> trouble;
+    in property <string> warning;
+
+    in property <string> secrets-number;
+    in property <string> secrets-text;
+    in property <string> work-number;
+    in property <string> work-text;
+    in property <string> files-number;
+    in property <string> files-text;
+    in property <string> summary;
+    in property <string> skipped-text;
+
+    in property <Page> page: Page.secrets;
+    in property <[Line]> lines;
+    in property <string> nothing;
+    in-out property <int> current: -1;
+    in-out property <string> filter;
+    // The full path of the current row, empty for a heading.
+    in property <string> chosen;
+    in property <string> chosen-note;
+
+    callback choose-folder;
+    callback add-backup;
+    callback remove-backup(int);
+    callback add-synced;
+    callback remove-synced(int);
+    callback add-maybe-synced;
+    callback setup-changed;
+    callback begin;
+    callback begin-anyway;
+    callback stop;
+    callback turn-to(Page);
+    callback filter-changed(string);
+    callback opened(int);
+    callback fold(int, bool);
+    callback moved;
+    callback show-in-folder;
+
+    property <bool> busy: root.phase == Phase.working;
+    property <bool> first: root.phase == Phase.ready;
+    property <length> size: root.first ? 30px : 17px;
+    // One part of the sentence, with room for the comma and the button on the right.
+    property <length> longest: root.width - 104px - root.size - (root.first ? 0px : 130px);
+    property <length> third: (root.width - 168px) / 3;
+    // As large as it can be while "999 GB" fits in a third of the window.
+    property <length> number-size: clamp(root.third * 0.26, 40px, 72px);
+    forward-focus: main;
+
+    VerticalLayout {
+        // Said here, so that parts of the content can depend on the size of the window.
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        padding-left: 52px;
+        padding-right: 52px;
+        padding-top: root.first ? 40px : 32px;
+        padding-bottom: 26px;
+
+        if root.first: VerticalLayout {
+            alignment: end;
+            vertical-stretch: 2;
+            spacing: 22px;
+            HorizontalLayout {
+                alignment: start;
+                Image { source: @image-url("../assets/icon.png"); width: 84px; height: 84px; }
+            }
+            Quiet { text: "If this disk died today, what would be gone for good?"; font-size: 1.1rem; }
+            Rectangle { height: 0px; }
+        }
+
+        // The whole setup in one sentence. After a scan it says what was looked at.
+        HorizontalLayout {
+            spacing: 32px;
+            FlexboxLayout {
+                horizontal-stretch: 1;
+                spacing-horizontal: root.size * 0.28;
+                spacing-vertical: root.size * 0.3;
+                alignment: start;
+                Ink { text: "Looking at"; font-size: root.size; }
+                Changeable {
+                    what: "Folder to check";
+                    text: root.folder;
+                    tail: ",";
+                    size: root.size;
+                    most: root.longest;
+                    enabled: !root.busy;
+                    clicked => { root.choose-folder(); }
+                }
+                Ink { text: "compared with"; font-size: root.size; }
+                Changeable {
+                    what: "Backups";
+                    text: root.backup-text;
+                    tail: ",";
+                    size: root.size;
+                    most: root.longest;
+                    enabled: !root.busy;
+                    clicked => {
+                        if root.backups.length == 0 { root.add-backup(); } else { root.part = root.part == Part.backups ? Part.none : Part.backups; }
+                    }
+                }
+                Ink { text: "leaving out"; font-size: root.size; }
+                Changeable {
+                    what: "Synced folders";
+                    text: root.synced-text;
+                    tail: ".";
+                    size: root.size;
+                    most: root.longest;
+                    enabled: !root.busy;
+                    clicked => {
+                        if root.synced.length == 0 { root.add-synced(); } else { root.part = root.part == Part.synced ? Part.none : Part.synced; }
+                    }
+                }
+            }
+            if !root.first: VerticalLayout {
+                alignment: start;
+                TextButton {
+                    text: root.busy ? "Cancel" : "Scan again";
+                    clicked => { if root.busy { root.stop(); } else { root.begin(); } }
+                }
+            }
+        }
+
+        // What belongs to the backup, small and only when there is one.
+        if root.backups.length > 0 && (root.first || root.part == Part.backups): HorizontalLayout {
+            padding-top: 14px;
+            alignment: start;
+            Check {
+                text: "Compare content too. Slow, as every file is read.";
+                checked <=> root.compare-content;
+                enabled: !root.busy;
+                switched => { root.setup-changed(); }
+            }
+        }
+        if root.part != Part.none && !root.busy: VerticalLayout {
+            padding-top: 14px;
+            spacing: 6px;
+            for folder[i] in root.part == Part.backups ? root.backups : root.synced: HorizontalLayout {
+                spacing: 20px;
+                alignment: start;
+                Ink {
+                    text: folder;
+                    width: min(self.preferred-width, root.width - 220px);
+                    overflow: elide;
+                    vertical-alignment: center;
+                    horizontal-alignment: left;
+                }
+                TextButton {
+                    text: "Remove";
+                    label-for-readers: "Remove " + folder;
+                    clicked => { if root.part == Part.backups { root.remove-backup(i); } else { root.remove-synced(i); } }
+                }
+            }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 28px;
+                TextButton {
+                    text: root.part == Part.backups ? "Add another backup" : "Add another folder";
+                    clicked => { if root.part == Part.backups { root.add-backup(); } else { root.add-synced(); } }
+                }
+                TextButton { text: "Close"; clicked => { root.part = Part.none; } }
+            }
+        }
+        if root.maybe-synced != "" && !root.busy: HorizontalLayout {
+            padding-top: 14px;
+            spacing: 20px;
+            alignment: start;
+            Quiet {
+                text: root.maybe-synced + " may be synced. If you know that it is:";
+                wrap: no-wrap;
+                overflow: elide;
+                width: min(self.preferred-width, root.width - 220px);
+                vertical-alignment: center;
+            }
+            TextButton { text: "Leave it out"; clicked => { root.add-maybe-synced(); } }
+        }
+
+        if root.first: VerticalLayout {
+            vertical-stretch: 3;
+            padding-top: 34px;
+            HorizontalLayout {
+                alignment: start;
+                MainButton { text: "Scan"; clicked => { root.begin(); } }
+            }
+            Rectangle { vertical-stretch: 1; }
+            Quiet { text: "It only reads. Nothing is changed, and the network is never used."; }
+        }
+
+        if root.busy: VerticalLayout {
+            vertical-stretch: 1;
+            alignment: center;
+            spacing: 14px;
+            Ink { text: root.number; font-size: 68px; font-weight: 300; }
+            Quiet { text: root.stage; font-size: 1.1rem; accessible-role: text; accessible-live-region: polite; }
+            Bar { progress: root.progress; }
+        }
+        if root.phase == Phase.stopped || root.phase == Phase.failed || root.phase == Phase.refused: VerticalLayout {
+            vertical-stretch: 1;
+            alignment: center;
+            spacing: 14px;
+            Ink {
+                text: root.phase == Phase.stopped ? "Cancelled" : root.phase == Phase.failed ? "The scan could not start" : "This would be lost too";
+                font-size: 38px;
+                font-weight: 300;
+                wrap: word-wrap;
+            }
+            Quiet {
+                text: root.phase == Phase.stopped ? "There is no answer, because not everything was looked at." : root.trouble;
+                font-size: 1.1rem;
+            }
+            if root.phase == Phase.refused: HorizontalLayout {
+                alignment: start;
+                padding-top: 6px;
+                TextButton { text: "Count it anyway"; clicked => { root.begin-anyway(); } }
+            }
+        }
+
+        if root.phase == Phase.done: VerticalLayout {
+            vertical-stretch: 1;
+            padding-top: 26px;
+            HorizontalLayout {
+                height: root.number-size * 1.33 + 72px;
+                accessible-role: tab-list;
+                Column {
+                    width: root.third;
+                    title: "Keys and secrets";
+                    number: root.secrets-number;
+                    text: root.secrets-text;
+                    size: root.number-size;
+                    chosen: root.page == Page.secrets;
+                    clicked => { root.turn-to(Page.secrets); }
+                }
+                Rectangle { width: 32px; Rectangle { width: 1px; height: 60%; background: Look.line; } }
+                Column {
+                    width: root.third;
+                    title: "Git work";
+                    number: root.work-number;
+                    text: root.work-text;
+                    size: root.number-size;
+                    chosen: root.page == Page.work;
+                    clicked => { root.turn-to(Page.work); }
+                }
+                Rectangle { width: 32px; Rectangle { width: 1px; height: 60%; background: Look.line; } }
+                Column {
+                    width: root.third;
+                    title: "Everything else";
+                    number: root.files-number;
+                    text: root.files-text;
+                    size: root.number-size;
+                    chosen: root.page == Page.files;
+                    clicked => { root.turn-to(Page.files); }
+                }
+            }
+            Rectangle { height: 14px; }
+            if root.warning != "": VerticalLayout {
+                padding-top: 4px;
+                padding-bottom: 8px;
+                Text {
+                    text: root.warning;
+                    color: Look.amber;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-live-region: polite;
+                }
+            }
+            HorizontalLayout {
+                spacing: 32px;
+                if root.page == Page.skipped: Ink {
+                    text: "Not searched";
+                    font-size: 1.3rem;
+                    vertical-alignment: center;
+                }
+                Field {
+                    horizontal-stretch: 1;
+                    hint: "Filter by name or path";
+                    text <=> root.filter;
+                    edited(text) => { root.filter-changed(text); }
+                }
+            }
+            if root.lines.length > 0: Lines {
+                vertical-stretch: 1;
+                lines: root.lines;
+                room-for-arrow: root.page != Page.secrets;
+                current <=> root.current;
+                opened(i) => { root.opened(i); }
+                fold(i, open) => { root.fold(i, open); }
+                moved => { root.moved(); }
+            }
+            if root.lines.length == 0: Quiet {
+                vertical-stretch: 1;
+                text: root.filter != "" ? "No name or path here contains this text." : root.nothing;
+                font-size: 1.1rem;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            if root.chosen != "": HorizontalLayout {
+                padding-top: 14px;
+                spacing: 32px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    TextInput {
+                        text: root.chosen;
+                        read-only: true;
+                        single-line: false;
+                        wrap: char-wrap;
+                        horizontal-alignment: left;
+                        color: Look.ink;
+                        selection-background-color: Look.fill;
+                        selection-foreground-color: Look.on-fill;
+                        accessible-label: "Path of the current row";
+                    }
+                    if root.chosen-note != "": Quiet { text: root.chosen-note; }
+                }
+                VerticalLayout {
+                    alignment: start;
+                    TextButton { text: "Show in folder"; clicked => { root.show-in-folder(); } }
+                }
+            }
+            HorizontalLayout {
+                padding-top: 16px;
+                spacing: 32px;
+                Quiet { text: root.summary; font-size: 0.9rem; horizontal-stretch: 1; vertical-alignment: center; }
+                VerticalLayout {
+                    alignment: center;
+                    skip := Press {
+                        accessible-role: button;
+                        accessible-label: root.skipped-text;
+                        accessible-action-default => { self.clicked(); }
+                        height: 26px;
+                        min-width: link.preferred-width;
+                        clicked => { root.turn-to(Page.skipped); }
+                        link := Quiet {
+                            text: root.skipped-text;
+                            wrap: no-wrap;
+                            font-size: 0.9rem;
+                            color: skip.over || root.page == Page.skipped ? Look.amber : Look.quiet;
+                        }
+                        Rectangle { y: root.page == Page.skipped ? skip.height - 4px : skip.height - 3px; height: 1px; background: skip.over || root.page == Page.skipped ? Look.amber : Look.quiet; }
+                    }
+                }
+            }
+        }
+    }
+    // Where the keys are when the window opens.
+    main := FocusScope {
+        width: 0px;
+        height: 0px;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == Key.Space) && root.first { root.begin(); return accept; }
+            if event.text == Key.Escape && root.busy { root.stop(); return accept; }
+            reject
+        }
+    }
+}

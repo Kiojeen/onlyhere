@@ -1,0 +1,172 @@
+import { Palette } from "std-widgets.slint";
+
+/// Black on white or white on black, and amber for what can be used. Nothing of the ready-made widgets is taken, because their
+/// colour is the blue of the system. Every text has a contrast of at least 4.5 to 1.
+export global Look {
+    property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> back: self.dark ? #11100e : #ffffff;
+    out property <color> ink: self.dark ? #f5f1e9 : #1c1811;
+    out property <color> quiet: self.dark ? #a8a092 : #6a6255;
+    out property <color> line: self.dark ? #37332c : #dfdad0;
+    out property <color> shade: self.dark ? #211e19 : #f6f2e9;
+    // For text and lines.
+    out property <color> amber: self.dark ? #f2b632 : #b45309;
+    // For areas, always with dark text on it.
+    out property <color> fill: #f2b632;
+    out property <color> on-fill: #1c1811;
+    out property <length> row: 44px;
+    // Only for pictures. Without this the window follows the system.
+    public function use-colors(scheme: ColorScheme) { Palette.color-scheme = scheme; }
+}
+
+export component Ink inherits Text {
+    color: Look.ink;
+}
+export component Quiet inherits Text {
+    color: Look.quiet;
+    wrap: word-wrap;
+}
+
+/// What all things that can be pressed share: the mouse, the keys, and a frame while the keys are on it.
+export component Press {
+    in property <bool> enabled: true;
+    in property <length> gap: 6px;
+    out property <bool> over: touch.has-hover && root.enabled;
+    callback clicked;
+    forward-focus: keys;
+    keys := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space { root.clicked(); return accept; }
+            reject
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.clicked(); }
+    }
+    if keys.has-focus: Rectangle {
+        x: -root.gap;
+        y: -root.gap / 2;
+        width: root.width + 2 * root.gap;
+        height: root.height + root.gap;
+        border-width: 2px;
+        border-color: Look.amber;
+    }
+    @children
+}
+
+/// The one thing to do next.
+export component MainButton inherits Press {
+    in property <string> text;
+    gap: 5px;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    min-width: label.preferred-width + 56px;
+    height: 46px;
+    Rectangle {
+        background: root.over ? Look.fill.brighter(0.15) : Look.fill;
+        label := Text {
+            text: root.text;
+            color: Look.on-fill;
+            font-size: 1.1rem;
+            font-weight: 600;
+        }
+    }
+}
+export component TextButton inherits Press {
+    in property <string> text;
+    in property <string> label-for-readers: root.text;
+    accessible-role: button;
+    accessible-label: root.label-for-readers;
+    accessible-action-default => { root.clicked(); }
+    min-width: label.preferred-width;
+    height: 26px;
+    label := Text {
+        text: root.text;
+        color: root.enabled ? Look.amber : Look.quiet;
+    }
+    if root.over: Rectangle { y: root.height - 3px; height: 1px; background: Look.amber; }
+}
+export component Check inherits Press {
+    in property <string> text;
+    in-out property <bool> checked;
+    accessible-role: checkbox;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { self.clicked(); }
+    height: 26px;
+    callback switched;
+    clicked => { root.checked = !root.checked; root.switched(); }
+    HorizontalLayout {
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                border-width: root.checked ? 0px : 1.5px;
+                border-color: Look.quiet;
+                background: root.checked ? Look.fill : transparent;
+                if root.checked: Path {
+                    width: 10px;
+                    height: 8px;
+                    viewbox-width: 10;
+                    viewbox-height: 8;
+                    commands: "M1 4 L4 7 L9 1";
+                    stroke: Look.on-fill;
+                    stroke-width: 2px;
+                }
+            }
+        }
+        Ink { text: root.text; vertical-alignment: center; }
+    }
+}
+
+export component Field {
+    in property <string> hint;
+    in-out property <string> text;
+    callback edited(string);
+    height: 36px;
+    forward-focus: input;
+    TouchArea { mouse-cursor: MouseCursor.text; clicked => { input.focus(); } }
+    if root.text == "": Quiet { x: 0; text: root.hint; }
+    input := TextInput {
+        width: 100%;
+        height: 100%;
+        text <=> root.text;
+        color: Look.ink;
+        vertical-alignment: center;
+        accessible-label: root.hint;
+        text-cursor-width: 2px;
+        selection-background-color: Look.fill;
+        selection-foreground-color: Look.on-fill;
+        edited => { root.edited(self.text); }
+    }
+    Rectangle {
+        y: root.height - self.height;
+        height: input.has-focus ? 2px : 1px;
+        background: input.has-focus ? Look.amber : Look.line;
+    }
+}
+
+/// How far the work is. Below 0 that is not known, and a piece of the line only moves.
+export component Bar {
+    in property <float> progress;
+    height: 3px;
+    accessible-role: progress-indicator;
+    accessible-value: root.progress < 0 ? "" : round(root.progress * 100) + "%";
+    Rectangle { background: Look.line; }
+    clip := Rectangle {
+        clip: true;
+        Rectangle {
+            property <float> now: root.progress < 0 ? mod(animation-tick(), 1800ms) / 1800ms : 0;
+            x: root.progress < 0 ? -self.width + (clip.width + self.width) * self.now : 0px;
+            width: clip.width * (root.progress < 0 ? 0.2 : min(1, root.progress));
+            background: Look.amber;
+        }
+    }
+}

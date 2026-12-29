@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- All your eggs in one basket. The PNG and ICO are made from this file. -->
+  <defs><linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffd052"/><stop offset="1" stop-color="#f2ae22"/></linearGradient></defs>
+  <rect width="512" height="512" rx="112" fill="url(#tile)"/>
+  <path d="M112 292C112 40 400 40 400 292" fill="none" stroke="#8a4b1f" stroke-width="26"/>
+  <g>
+    <ellipse cx="180" cy="248" rx="54" ry="70" fill="#ffe3c2" transform="rotate(-14 180 248)"/>
+    <ellipse cx="332" cy="248" rx="54" ry="70" fill="#ffd0a6" transform="rotate(14 332 248)"/>
+    <ellipse cx="256" cy="232" rx="58" ry="76" fill="#fffaf0"/>
+  </g>
+  <path d="M96 300H416L382 414A34 34 0 0 1 349 438H163A34 34 0 0 1 130 414Z" fill="#b5682d"/>
+  <g fill="none" stroke="#8a4b1f" stroke-width="14" stroke-linecap="round"><path d="M124 350H388M138 396H374"/><path d="M190 316L202 434M256 316V434M322 316L310 434"/></g>
+  <rect x="80" y="280" width="352" height="46" rx="23" fill="#d98a45"/>
+</svg>
