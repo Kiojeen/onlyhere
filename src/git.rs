@@ -146,7 +146,8 @@ impl<'a> Git<'a> {
         c.env("GIT_ALLOW_PROTOCOL", "none");
         #[cfg(test)]
         if tests::ANOTHER_OWNER.get() {
-            c.env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
+            // The settings of this computer may trust every folder.
+            c.env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1").env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null");
         }
         // Without this, a broken repository inside another one would be answered for by the outer one.
         if let Some(above) = dir.parent() {
