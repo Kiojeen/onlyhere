@@ -29,7 +29,7 @@ cargo install --path .
 
 Needs Rust and `git`. This builds the command `onlyhere` and the window `onlyhere-ui`. For the command alone, with far fewer packages: `cargo install --path . --no-default-features`.
 
-It is made for Windows, Linux and macOS. The Windows version was tested on Windows 10. The macOS version passes the compiler checks, but was not tried on a Mac yet.
+It is made for Windows, Linux and macOS. The automatic tests pass on all three. The window was only tried on Windows 10 so far.
 
 ## The window
 
