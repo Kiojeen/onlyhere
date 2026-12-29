@@ -1,0 +1,89 @@
+name: Release
+run-name: Release onlyhere ${{ github.ref_name }}
+
+# Started by hand: Actions, Release, Run workflow. Tests and builds everything, then makes a draft release
+# of the version in Cargo.toml. macOS costs ten times the minutes, so this does not run on every push.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: release
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        # An older Ubuntu, so the program starts on older systems too.
+        os: [ubuntu-22.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tools for Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev fonts-noto-core
+      - run: rustup update stable && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked
+      - name: Build for Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          # Nobody has to install Microsoft's runtime first.
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          cargo build --release --locked
+          mkdir -p dist/onlyhere
+          cp target/release/onlyhere.exe target/release/onlyhere-ui.exe README.md dist/onlyhere/
+          cd dist && 7z a ../onlyhere-windows-x86_64.zip onlyhere
+      - name: Build for macOS, Apple and Intel in one file
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
+          mkdir -p dist/onlyhere
+          for p in onlyhere onlyhere-ui; do
+            lipo -create -output dist/onlyhere/$p target/aarch64-apple-darwin/release/$p target/x86_64-apple-darwin/release/$p
+          done
+          cp README.md dist/onlyhere/
+          tar -C dist -czf onlyhere-macos.tar.gz onlyhere
+      - name: Build for Linux
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --release --locked
+          mkdir -p dist/onlyhere
+          cp target/release/onlyhere target/release/onlyhere-ui README.md dist/onlyhere/
+          tar -C dist -czf onlyhere-linux-x86_64.tar.gz onlyhere
+      - uses: actions/upload-artifact@v7
+        with:
+          name: for-${{ runner.os }}
+          path: "onlyhere-*.*"
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - name: Make the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          (cd files && sha256sum -- * > SHA256SUMS.txt)
+          gh release create "v$version" files/* --draft --target "$GITHUB_SHA" --title "onlyhere $version" --notes "See the README."
