@@ -42,7 +42,7 @@ jobs:
         run: |
           cargo build --release --locked
           mkdir -p dist/onlyhere
-          cp target/release/onlyhere.exe target/release/onlyhere-ui.exe README.md dist/onlyhere/
+          cp target/release/onlyhere.exe target/release/onlyhere-ui.exe README.md LICENSE dist/onlyhere/
           cd dist && 7z a ../onlyhere-windows-x86_64.zip onlyhere
       - name: Build for macOS, Apple and Intel in one file
         if: runner.os == 'macOS'
@@ -53,14 +53,14 @@ jobs:
           for p in onlyhere onlyhere-ui; do
             lipo -create -output dist/onlyhere/$p target/aarch64-apple-darwin/release/$p target/x86_64-apple-darwin/release/$p
           done
-          cp README.md dist/onlyhere/
+          cp README.md LICENSE dist/onlyhere/
           tar -C dist -czf onlyhere-macos.tar.gz onlyhere
       - name: Build for Linux
         if: runner.os == 'Linux'
         run: |
           cargo build --release --locked
           mkdir -p dist/onlyhere
-          cp target/release/onlyhere target/release/onlyhere-ui README.md dist/onlyhere/
+          cp target/release/onlyhere target/release/onlyhere-ui README.md LICENSE dist/onlyhere/
           tar -C dist -czf onlyhere-linux-x86_64.tar.gz onlyhere
       - uses: actions/upload-artifact@v7
         with:

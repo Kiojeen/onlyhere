@@ -3,6 +3,7 @@ name = "onlyhere"
 version = "0.2.0"
 edition = "2024"
 description = "Show what would be gone for good if this disk died today"
+license = "MIT"
 default-run = "onlyhere"
 
 [[bin]]

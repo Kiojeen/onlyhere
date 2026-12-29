@@ -79,3 +79,9 @@ A backup on the same physical disk is refused, because it would be lost together
 - Git refuses a repository that belongs to another user. It is then shown as not checked, and never as pushed.
 - In a backup, a repository that borrows commits from another one (`git clone --shared`) or a copied worktree protects nothing.
 - Other disks and links that leave the folder are not entered. `--all` lists them.
+
+## Licence
+
+[MIT](LICENSE). The window uses [Slint](https://slint.dev), which has its own licence.
+
+[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
